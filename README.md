@@ -1,0 +1,133 @@
+# WraithCache (WCRK)
+
+![banner](assets/banner.png)
+
+**EN** | [PT-BR](README.pt-BR.md)
+
+A Windows x64 rootkit, in two pieces: a userland part (service + injected DLL with
+Detours hooks) and a ring-0 WDM driver. Both read their config from the registry, so
+you can flip hiding on and off while the thing is running.
+
+I wrote this while learning kernel internals on my own VM. It hides processes, files,
+registry keys, network connections and (on the kernel side) the driver itself. It also
+does the usual offensive extras: kernel memory read, handle elevation, token steal,
+PPL protection, APC DLL injection, WFP block filters, and a ring3<->ring0 channel that
+doesn't need a device object.
+
+![PoC on Windows 11 x64 build 26300](assets/poc.gif)
+
+The run above is a real VirtualBox guest (Windows 11 build 26300, `testsigning` off,
+Microsoft's vulnerable-driver blocklist on). Full transcript and the scripts are in
+[docs/POC.md](docs/POC.md) and [poc/](poc/). Short version:
+
+1. `DseLoaderP.exe` turns DSE off with its embedded BYOVD, starts the test-signed driver and turns DSE back on.
+2. `State=1` hides a running process, a directory, the service key and the driver itself.
+3. `wcchan serve` reads lsass memory and gets a full-access handle to it, no handle opened first, no device involved.
+4. `State=0` brings everything back live, no reboot, no reload.
+
+## What's in the tree
+
+- `src/` - userland: service, injected DLL, hooks, policy, Deployer/Uninstall/rktest
+- `km/` - driver `wincache_km.c`, bootstrap `wcboot.c`, tools (`kmprobe`, `wcchan`, `devlist`, `t_drvobj`, dummy, test DLL) and their build scripts
+- `km/dseloader/` - the DSE bypass loaders (`DseLoader.exe` with ufudev64, `DseLoaderP.exe` with PSKD64)
+- `poc/` - the scripts from the PoC (load, hide, channel, A/B, blind + self-protect, ETW-TI)
+- `docs/` - PoC, BYOVD notes, scoreboard, VM test log, red-team playbook
+- `dist/` - prebuilt userland binaries
+
+## Running it
+
+Userland, admin prompt, repo root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1
+.\build\Deployer.exe
+.\build\rktest.exe
+.\build\Uninstall.exe
+```
+
+Kernel side, on a throwaway VM (driver is test-signed):
+
+```powershell
+km\build_km.ps1                       # wincache_km.sys
+km\mk_cert.ps1                        # local test cert, then signtool sign /fd sha256
+km\dseloader\build_dseloaderp.ps1     # DseLoaderP.exe (PSKD64 is inside)
+km\build_probe.ps1 ; km\build_chan.ps1
+powershell -File poc\poc_setup.ps1    # service + policy, State=0
+km\dseloader\DseLoaderP.exe --svc wincache_km
+```
+
+## Policy
+
+Userland reads `HKLM\SYSTEM\CurrentControlSet\Services\wincache_rk\Parameters` every
+3 seconds in each injected process. `State` (1/0) is the master switch, `DenyAccess`
+makes protected opens fail with `ACCESS_DENIED`, and `HidePaths`, `HideImages`,
+`HideRegKeys`, `HideRegValues`, `TrustedImages`, `C2Ips` are MULTI_SZ lists. The
+driver reads the same names from its own service key every 250 ms, plus the kernel
+toggles (`DkomOn`, `CidOn`, `ObOn`, `StripOn`, `StripMask`, `DevOn`, `WfpOn`, ...).
+The full table is at the top of `km/wincache_km.c`.
+
+```powershell
+.\build\Deployer.exe --c2ip 127.0.0.1 --extra-path C:\ProgramData\WcTestDir --state 1
+.\build\Deployer.exe --config-only --state 0 --c2ip 127.0.0.1
+```
+
+## Kernel side, quickly
+
+`wincache_km.c` does without hooks what the DLL does with them: DKOM unlink from
+`ActiveProcessLinks`, the PID/TID slot in `PspCidTable` swapped to a decoy object,
+`ObRegisterCallbacks` on process handles, `CmRegisterCallbackEx` for registry
+enumeration, a minifilter at altitude 370080 for files, and an unlink from
+`PsLoadedModuleList` so the driver doesn't show up.
+
+The policy block also drives the extra features. `BlockProcs`/`BlockImages` deny
+process creation and kernel image load. `ProtectImages` with `ProtectLevel`/`ProtectSig`/
+`ProtectSec` flips the process to PPL. `StealImages` swaps the primary token for the
+System token (0x248 on 26100+). `InjectDll` + `InjectTid`/`InjectImages` queues an APC
+that calls `LdrLoadDll`. `IOCTL_KM_READ` reads another process's memory from kernel
+mode (works on PPL too) and `IOCTL_KM_HANDLE` opens a process with
+`ObOpenObjectByPointer` and hands the handle back to you.
+
+`BlindOn` zeroes the kernel's notify mask (`PspNotifyEnableMask`): every process,
+thread and image callback an EDR registered stops being called, while the entries stay
+in the arrays. The address has no export, so it is resolved at load by scanning the
+code around the `PsSet*NotifyRoutine` exports for the `mov eax,[rip+X]; test al,imm8`
+pair. With it on, `BlockProcs` stops denying (nothing receives the creation) and the
+block comes back the moment it goes off. `SelfProtect` clears
+`DriverObject->DriverUnload` and has the registry callback deny delete/set-information
+on the service key, so `sc stop` answers 1052 and `reg delete` gets access denied.
+Setting `State=0` puts the unload routine back and the driver stops normally. `EtwTiOn` goes after the ETW Threat-Intelligence provider: the
+driver locates `EtwThreatIntProvRegHandle` in ntoskrnl data (no export, no symbol: it
+scans the data sections for an `ETW_REG_ENTRY` whose GUID entry holds the TI provider
+GUID, every pointer checked with `MmIsAddressValid`), then nulls the global. The kernel
+TI events are written through `EtwWrite(<handle>, ...)` and both write paths bail out on
+a NULL handle, so they stop at the source while the provider stays registered.
+
+The syscall channel is the fun bit: instead of creating a device, it hooks a dxgkrnl
+composition object vtable and uses those calls to pass commands (`CommPid`/`CommHandle`
+in the registry). `wcchan serve -read <pid> [addr] [size]` and `-hget <pid>` go over
+it. `wcboot.c` is a bootstrap that loads the payload with `MmLoadSystemImageEx` and a
+driver object built in pool memory, so there's no service key and no `\Driver\...`
+entry at all.
+
+`km/kmprobe.c` is the checking tool: one line per check, `--dump`, `--pid`, `--ppl`,
+`--hprobe`, `--tok`, `--read`, `--elev`, `--hget`, `--priv`. Everything is listed in
+[docs/SCOREBOARD.md](docs/SCOREBOARD.md) and the lab log is in
+[docs/RING0_VM_TEST.md](docs/RING0_VM_TEST.md). The DSE loader details and the BYOVD
+hunt are in [docs/BYOVD_ALTERNATIVES.md](docs/BYOVD_ALTERNATIVES.md), and
+[docs/REDTEAM_PLAYBOOK.md](docs/REDTEAM_PLAYBOOK.md) is how the pieces chain together
+in a engagement.
+
+## Where it stands
+
+The userland part was tested on Windows 10 Pro 19045 x64: `rktest` prints `RESULT=1`
+when the process, service, directory and registry are hidden, opens fail, the C2
+connection is filtered, the protected pid can't be killed and AMSI is hooked. With
+`State=0` everything shows again.
+
+The driver was tested on Windows 11 build 26300 (the VM screenshots). 26100/26200 use
+the same offsets, older builds are a guess from an offset table and I didn't check
+them. x64 only. HVCI/VBS was not tested (it probably blocks it), the longest run with everything on
+(DKOM unlink, `BlindOn`, `SelfProtect`) was two minutes with no bugcheck, which is not
+a soak either, so don't assume it survives one.
+
+This is lab stuff. It patches kernel structures; run it in a VM you can throw away.

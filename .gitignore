@@ -1,0 +1,27 @@
+build/
+old_rk/
+*.log
+*.out
+deploy*.json
+uninstall*.json
+WinCacheRK.zip
+
+# scripts de teste ad-hoc na raiz (o harness de build fica)
+/*.ps1
+!/build.ps1
+/*.txt
+
+# ring 0: artefatos de build e certificado de teste
+/km/*.sys
+/km/*.exe
+/km/*.obj
+/km/*.pfx
+/km/*.cer
+/km/par.txt
+/km/out*.txt
+/km/dseloader/*.exe
+/km/dseloader/*.obj
+/km/*.dll
+
+/km/dseloader/*.res
+/km/dseloader/*.obj

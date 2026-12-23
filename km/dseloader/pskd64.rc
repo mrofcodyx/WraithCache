@@ -1,0 +1,2 @@
+#include <winresrc.h>
+101 RCDATA "pskd64.sys"
