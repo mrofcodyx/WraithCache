@@ -10,6 +10,7 @@ WinCacheRK.zip
 /*.ps1
 !/build.ps1
 /*.txt
+/*.py
 
 # ring 0: artefatos de build e certificado de teste
 /km/*.sys
