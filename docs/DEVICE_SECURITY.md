@@ -78,22 +78,19 @@ follows the registry live.
 
 ## Verification status
 
-| item | status |
+Verified in the lab VM (Windows 11 x64 build 26300.10251, `testsigning` No, driver
+loaded through `DseLoaderP.exe --svc wincache_km`, 2026-12-24; full table in
+`docs/RING0_VM_TEST.md`):
+
+| item | result |
 |---|---|
 | compiles with MSVC 14.52.37025 + WDK 10.0.26100.0 (`km/build_km.ps1`) | yes - `/GS` default, `wdmsec.lib` linked |
-| SDDL string present in `wincache_km.sys` | yes (UTF-16 string found in the image) |
-| elevation gate returns `ACCESS_DENIED` for a standard user in a VM | **not run yet** - needs the lab VM (see below) |
-| elevated `kmprobe.exe` opens `\\.\WincacheKm` with the new `0x22A0xx` codes and `DevOn=1` | **not run yet** - needs the lab VM |
+| SDDL string present in `wincache_km.sys` | yes (UTF-16 string in the image) |
+| elevated `kmprobe.exe` opens `\\.\WincacheKm` with the new `0x22A0xx` codes, `DevOn=1` | **yes** - `KM_STATUS ... polLoaded=1 filter=1 dev=1`, `devlist try` `OK (err=0)` |
+| standard user (`wcstd`) `kmprobe.exe` / `devlist.exe try` | **yes** - `IOCTL_OPEN_FAIL=5`, `AUX_OPEN_FAIL=5`, `CID_OPEN_FAIL=5`, `devlist try` `FAIL (err=5)` |
+| `DevOn=0` | `devlist try` `err=2`, `IOCTL_OPEN_FAIL=2` - nothing left in the namespace |
 
-VM re-test (Windows 11 26300, `DevOn=1`, test-signed `wincache_km.sys`):
+Not re-run: the `IRP_MJ_CREATE` gate was exercised by the standard-user opens above
+(DACL already rejects at create, so the dispatcher gate was not hit in isolation).
 
-```text
-elevated  : kmprobe.exe --dump         -> IOCTL rows must still answer (KM_STATUS ...)
-standard  : python -c "import ctypes; ..." / any CreateFile("\\.\WincacheKm", GENERIC_WRITE)
-            -> ERROR_ACCESS_DENIED (5) at open, or STATUS_ACCESS_DENIED on the IOCTL
-            (kmprobe run from an unelevated token -> IOCTL_OPEN_FAIL=5)
-not admin : devlist.exe try            -> err=5 instead of 0
-```
-
-Until those rows are recorded, treat the device-path changes as **build-verified
-only**. The pre-hardening behaviour is described in `docs/SCOREBOARD.md` item 1.
+The pre-hardening behaviour is described in `docs/SCOREBOARD.md` item 1.

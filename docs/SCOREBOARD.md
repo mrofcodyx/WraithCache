@@ -81,7 +81,10 @@ Holes the scoreboard showed, and their status:
    `D:P(A;;GA;;;SY)(A;;GA;;;BA)` + `FILE_DEVICE_SECURE_OPEN`, all IOCTLs moved off
    `FILE_ANY_ACCESS` to `FILE_WRITE_DATA` (codes `0x22A004..0x22A024`, `kmprobe`
    updated) and a dispatcher check that only LocalSystem / Administrators pass -
-   see `docs/DEVICE_SECURITY.md` (compiled; VM rows pending).
+   see `docs/DEVICE_SECURITY.md`. Verified on 26300.10251 (2026-12-24, rebuilt
+   driver + kmprobe): elevated `kmprobe` answers `KM_STATUS ... dev=1`,
+   `devlist try` `OK err=0`; standard user gets `IOCTL_OPEN_FAIL=5` and
+   `devlist try FAIL err=5`; `DevOn=0` back to `err=2`.
 
    | `DevOn` | `\Device` | `\GLOBAL??` | `\\.\WincacheKm` | kmprobe |
    |---|---|---|---|---|

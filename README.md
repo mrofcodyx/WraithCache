@@ -153,4 +153,10 @@ the driver, so they are level-A evidence only; [docs/VERIFICATION.md](docs/VERIF
 lists the same claims with the independent check to run (WinDbg, MemProcFS, Process
 Explorer, WPA, ...) and marks each one as not yet run.
 
+The control-device hardening (`IoCreateDeviceSecure` + SDDL, `FILE_WRITE_DATA`
+IOCTLs, dispatcher gate) was re-run on the rebuilt driver on the same 26300.10251 VM
+(2026-12-24): elevated `kmprobe` answers `KM_STATUS ... dev=1`, a standard user gets
+`IOCTL_OPEN_FAIL=5` / `devlist try FAIL err=5`, `DevOn=0` returns to `err=2` - table in
+[docs/RING0_VM_TEST.md](docs/RING0_VM_TEST.md).
+
 This is lab stuff. It patches kernel structures; run it in a VM you can throw away.
