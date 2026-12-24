@@ -25,6 +25,7 @@
 #include <ntstrsafe.h>
 #include <aux_klib.h>
 #include <fwpmk.h>
+#include <wdmsec.h>
 #ifndef RPC_C_AUTHN_WINNT
 #define RPC_C_AUTHN_WINNT 10
 #endif
@@ -32,20 +33,28 @@
 #define KM_PARAMS_KEY   L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\wincache_km\\Parameters"
 #define KM_DEVICE_NAME  L"\\Device\\WincacheKm"
 #define KM_SYMLINK_NAME L"\\DosDevices\\WincacheKm"
+/* DACL for the control device (IoCreateDeviceSecure): LocalSystem and
+   Administrators full access, nobody else any right.  P flag = protected,
+   so the device's own ACL is the only one evaluated. */
+#define KM_DEV_SDDL     L"D:P(A;;GA;;;SY)(A;;GA;;;BA)"
 
 #define KM_MAX_ITEMS 32
 #define KM_MAX_CCH   260
 #define KM_MAX_PROC  64
 
-#define IOCTL_KM_STATUS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_KM_RELOAD   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_KM_DUMP     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_KM_SET_OFF  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_KM_CID      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_KM_PPL      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x806, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_KM_AUX      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x807, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_KM_READ     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x808, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_KM_HANDLE   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x809, METHOD_BUFFERED, FILE_ANY_ACCESS)
+/* Control IOCTLs.  Access field is FILE_WRITE_DATA (not FILE_ANY_ACCESS): the
+   I/O manager then rejects DEVICE_CONTROL on a handle that was not opened for
+   write, on top of the SDDL / dispatcher checks.  Tools open the device with
+   GENERIC_READ|GENERIC_WRITE.  Numeric values: 0x22A004 .. 0x22A024. */
+#define IOCTL_KM_STATUS   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_WRITE_DATA)
+#define IOCTL_KM_RELOAD   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_WRITE_DATA)
+#define IOCTL_KM_DUMP     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_WRITE_DATA)
+#define IOCTL_KM_SET_OFF  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, FILE_WRITE_DATA)
+#define IOCTL_KM_CID      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, METHOD_BUFFERED, FILE_WRITE_DATA)
+#define IOCTL_KM_PPL      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x806, METHOD_BUFFERED, FILE_WRITE_DATA)
+#define IOCTL_KM_AUX      CTL_CODE(FILE_DEVICE_UNKNOWN, 0x807, METHOD_BUFFERED, FILE_WRITE_DATA)
+#define IOCTL_KM_READ     CTL_CODE(FILE_DEVICE_UNKNOWN, 0x808, METHOD_BUFFERED, FILE_WRITE_DATA)
+#define IOCTL_KM_HANDLE   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x809, METHOD_BUFFERED, FILE_WRITE_DATA)
 
 /* Not declared by the WDK headers we include */
 extern PVOID PsLoadedModuleList;     /* address of the symbol; layout probed */
@@ -251,6 +260,8 @@ static PVOID g_objCbHandle = NULL;
 
 static PDRIVER_OBJECT g_driver = NULL;
 static PDEVICE_OBJECT g_device = NULL;
+/* class GUID for IoCreateDeviceSecure only (never published as an interface) */
+static const GUID g_kmDevClassGuid = { 0x7c9e1a10, 0x5b3e, 0x4b2d, { 0x9c, 0x11, 0x31, 0xa2, 0x67, 0x8e, 0x4d, 0x22 } };
 static PLIST_ENTRY g_selfLdrLinks = NULL;
 static KEVENT g_stopEvt;
 static PETHREAD g_worker = NULL;
@@ -2890,12 +2901,52 @@ static VOID KmFillAux(KM_AUX_INFO* a)
     ExFreePoolWithTag(buf, 'kmau');
 }
 
+/* True only for a LocalSystem primary token or one that carries the
+   Administrators group (elevated admin).  Kernel-allocated buffers from
+   SeQueryInformationToken live in paged pool: caller runs at PASSIVE_LEVEL. */
+static BOOLEAN KmCallerIsPrivileged(VOID)
+{
+    BOOLEAN ok = FALSE;
+    PACCESS_TOKEN tok = PsReferencePrimaryToken(PsGetCurrentProcess());
+    if (!tok) return FALSE;
+    PTOKEN_USER tu = NULL;
+    if (NT_SUCCESS(SeQueryInformationToken(tok, TokenUser, (PVOID*)&tu)) && tu) {
+        if (RtlEqualSid(tu->User.Sid, SeExports->SeLocalSystemSid)) ok = TRUE;
+        ExFreePool(tu);
+    }
+    if (!ok) {
+        PTOKEN_GROUPS tg = NULL;
+        if (NT_SUCCESS(SeQueryInformationToken(tok, TokenGroups, (PVOID*)&tg)) && tg) {
+            for (ULONG i = 0; i < tg->GroupCount; i++) {
+                if (RtlEqualSid(tg->Groups[i].Sid, SeExports->SeAliasAdminsSid)) { ok = TRUE; break; }
+            }
+            ExFreePool(tg);
+        }
+    }
+    PsDereferencePrimaryToken(tok);
+    return ok;
+}
+
 static NTSTATUS KmDispatch(PDEVICE_OBJECT dev, PIRP irp)
 {
     UNREFERENCED_PARAMETER(dev);
     PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(irp);
     NTSTATUS st = STATUS_SUCCESS;
     ULONG outLen = 0;
+
+    /* Authorization gate for the control device.  The device SDDL set by
+       IoCreateDeviceSecure already limits opening it to LocalSystem and
+       Administrators; this check repeats the requirement inside the dispatch
+       path so a handle duplicated/inherited from a privileged context is not
+       enough for a standard user.  CREATE and DEVICE_CONTROL arrive on the
+       caller's thread at PASSIVE_LEVEL, where SeQueryInformationToken is legal. */
+    if ((sp->MajorFunction == IRP_MJ_CREATE || sp->MajorFunction == IRP_MJ_DEVICE_CONTROL) && !KmCallerIsPrivileged()) {
+        st = STATUS_ACCESS_DENIED;
+        irp->IoStatus.Status = st;
+        irp->IoStatus.Information = 0;
+        IoCompleteRequest(irp, IO_NO_INCREMENT);
+        return st;
+    }
 
     if (sp->MajorFunction == IRP_MJ_CREATE || sp->MajorFunction == IRP_MJ_CLOSE) {
         st = STATUS_SUCCESS;
@@ -3299,7 +3350,15 @@ static VOID KmDevSync(VOID)
         RtlInitUnicodeString(&devName, KM_DEVICE_NAME);
         RtlInitUnicodeString(&link, KM_SYMLINK_NAME);
         PDEVICE_OBJECT dev = NULL;
-        NTSTATUS st = IoCreateDevice(g_driver, 0, &devName, FILE_DEVICE_UNKNOWN, 0, FALSE, &dev);
+        UNICODE_STRING sddl;
+        RtlInitUnicodeString(&sddl, KM_DEV_SDDL);
+        /* IoCreateDeviceSecure (WdmlibIoCreateDeviceSecure, wdmsec.lib) instead
+           of IoCreateDevice: the device gets the SDDL above and, with
+           FILE_DEVICE_SECURE_OPEN, the same DACL is applied on every open
+           through the symlink.  Device class GUID is local, never published. */
+        NTSTATUS st = IoCreateDeviceSecure(g_driver, 0, &devName, FILE_DEVICE_UNKNOWN,
+                                           FILE_DEVICE_SECURE_OPEN, FALSE, &sddl,
+                                           &g_kmDevClassGuid, &dev);
         if (NT_SUCCESS(st)) {
             IoCreateSymbolicLink(&link, &devName);
             /* when loaded through wcboot there is no IopReadyDeviceObjects to

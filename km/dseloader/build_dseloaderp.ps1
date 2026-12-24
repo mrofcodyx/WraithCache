@@ -1,10 +1,6 @@
-$m = "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025"
-$wk = "C:\Program Files (x86)\Windows Kits\10"
-$inc = "$wk\Include\10.0.26100.0"
-$lib = "$wk\Lib\10.0.26100.0"
-$env:PATH = "$m\bin\Hostx64\x64;$wk\bin\10.0.26100.0\x64;$env:PATH"
-$env:LIB = "$m\lib\x64;$lib\um\x64;$lib\ucrt\x64;$env:LIB"
-$env:INCLUDE = "$m\include;$inc\ucrt;$inc\shared;$inc\um;$env:INCLUDE"
+$ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "..\..\scripts\vsenv.ps1")
+$e = Initialize-MsvcEnv
 Set-Location $PSScriptRoot
 & rc /nologo /fo pskd64.res pskd64.rc
 if ($LASTEXITCODE -ne 0) { Write-Host "RC FAIL"; exit 1 }

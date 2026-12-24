@@ -30,11 +30,18 @@ Microsoft's vulnerable-driver blocklist on). Full transcript and the scripts are
 - `src/` - userland: service, injected DLL, hooks, policy, Deployer/Uninstall/rktest
 - `km/` - driver `wincache_km.c`, bootstrap `wcboot.c`, tools (`kmprobe`, `wcchan`, `devlist`, `t_drvobj`, dummy, test DLL) and their build scripts
 - `km/dseloader/` - the DSE bypass loaders (`DseLoader.exe` with ufudev64, `DseLoaderP.exe` with PSKD64)
+- `scripts/` - `vsenv.ps1`: MSVC / Windows SDK / WDK discovery shared by every build script
 - `poc/` - the scripts from the PoC (load, hide, channel, A/B, blind + self-protect, ETW-TI)
-- `docs/` - PoC, BYOVD notes, scoreboard, VM test log, red-team playbook
+- `docs/` - build instructions, device security model, verification checklist, PoC, BYOVD notes, scoreboard, VM test log, red-team playbook
 - `dist/` - prebuilt userland binaries
 
-## Running it
+## Building it
+
+No toolchain paths are hardcoded: the scripts locate Visual Studio (via `vswhere`),
+the MSVC x64 toolset and the Windows SDK/WDK at run time (`scripts/vsenv.ps1`).
+Requirements, env overrides (`WC_VS_PATH`, `WC_MSVC_TOOLSET`, `WC_KITS_ROOT`,
+`WC_SDK_VERSION`), outputs and the tested toolchain (VS 18 / MSVC 14.52.37025 / SDK
+10.0.26100.0) are in [docs/BUILD.md](docs/BUILD.md).
 
 Userland, admin prompt, repo root:
 
@@ -117,17 +124,33 @@ hunt are in [docs/BYOVD_ALTERNATIVES.md](docs/BYOVD_ALTERNATIVES.md), and
 [docs/REDTEAM_PLAYBOOK.md](docs/REDTEAM_PLAYBOOK.md) is how the pieces chain together
 in a engagement.
 
+`DevOn=1` exposes a named debug device (`\Device\WincacheKm`) for `kmprobe`; default
+is no device. Its access model is in [docs/DEVICE_SECURITY.md](docs/DEVICE_SECURITY.md):
+created with `IoCreateDeviceSecure` and the SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)`,
+IOCTLs require `FILE_WRITE_DATA` (`0x22A004..0x22A024`), and the dispatcher denies
+anyone whose token is not LocalSystem or an elevated Administrators token.
+
 ## Where it stands
 
-The userland part was tested on Windows 10 Pro 19045 x64: `rktest` prints `RESULT=1`
-when the process, service, directory and registry are hidden, opens fail, the C2
-connection is filtered, the protected pid can't be killed and AMSI is hooked. With
-`State=0` everything shows again.
+Scope: this is a personal study of Windows internals (DKOM, callbacks, minifilters,
+ETW-TI, object-manager internals), published as lab material and a baseline for
+defensive research - not a supported product and not something to run on a machine
+you care about.
 
-The driver was tested on Windows 11 build 26300 (the VM screenshots). 26100/26200 use
-the same offsets, older builds are a guess from an offset table and I didn't check
-them. x64 only. HVCI/VBS was not tested (it probably blocks it), the longest run with everything on
-(DKOM unlink, `BlindOn`, `SelfProtect`) was two minutes with no bugcheck, which is not
-a soak either, so don't assume it survives one.
+| part | tested on | what was measured |
+|---|---|---|
+| userland (`src/`) | Windows 10 Pro 19045 x64 | `rktest` prints `RESULT=1`: process, service, directory and registry hidden, opens fail, C2 connection filtered, protected pid can't be killed, AMSI hooked; `State=0` restores everything |
+| driver (`km/wincache_km.c`) | Windows 11 x64 build **26300** (26300.10251), VM, `testsigning` on, service and `wcboot` paths | the rows in `docs/SCOREBOARD.md`; 26100/26200 use the same offsets (not run by the author), older builds are a guess from the offset table in the source |
+
+Not verified: HVCI/VBS (expected to block the driver write paths), Windows 10 for the
+kernel side, any soak (the longest run with unlink + `BlindOn` + `SelfProtect` was two
+minutes, no bugcheck). Kernel patches are version- and patch-level-dependent; a
+different build is a new target.
+
+Evidence: every scoreboard row was produced by this repo's own tools (`kmprobe`,
+`devlist`, `t_drvobj`, `wcchan`). Those are project tools that share assumptions with
+the driver, so they are level-A evidence only; [docs/VERIFICATION.md](docs/VERIFICATION.md)
+lists the same claims with the independent check to run (WinDbg, MemProcFS, Process
+Explorer, WPA, ...) and marks each one as not yet run.
 
 This is lab stuff. It patches kernel structures; run it in a VM you can throw away.

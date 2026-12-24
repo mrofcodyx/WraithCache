@@ -22,6 +22,12 @@ blocklist de driver vulnerável ligada). O texto completo e os scripts ficam em
 
 ## Como usar
 
+Nenhum script carrega caminho fixo de toolchain: `scripts/vsenv.ps1` localiza Visual
+Studio (via `vswhere`), o toolset MSVC x64 e o Windows SDK/WDK na hora. Requisitos,
+overrides (`WC_VS_PATH`, `WC_MSVC_TOOLSET`, `WC_KITS_ROOT`, `WC_SDK_VERSION`), saídas
+e a toolchain testada (VS 18 / MSVC 14.52.37025 / SDK 10.0.26100.0) estão em
+[docs/BUILD.md](docs/BUILD.md).
+
 Lado userland (admin, na raiz):
 
 ```powershell
@@ -103,16 +109,32 @@ bancada (com as coisas que deram errado) está em
 estão em [docs/BYOVD_ALTERNATIVES.md](docs/BYOVD_ALTERNATIVES.md), e o
 [docs/REDTEAM_PLAYBOOK.md](docs/REDTEAM_PLAYBOOK.md) amarra as peças numa cadeia.
 
+`DevOn=1` expõe um device de depuração com nome (`\Device\WincacheKm`) para o
+`kmprobe`; o padrão é nenhum device. O modelo de acesso está em
+[docs/DEVICE_SECURITY.md](docs/DEVICE_SECURITY.md): criado com `IoCreateDeviceSecure`
+e SDDL `D:P(A;;GA;;;SY)(A;;GA;;;BA)`, IOCTLs exigem `FILE_WRITE_DATA`
+(`0x22A004..0x22A024`) e o dispatcher nega quem não tenha token de LocalSystem ou de
+Administrador elevado.
+
 ## Estado
 
-Userland: testado no Windows 10 Pro 19045 x64, `rktest` dá `RESULT=1` (processo,
-serviço, diretório e registro ocultos, open negado, C2 filtrado, pid protegido não
-morre, AMSI hookado). Com `State=0` tudo volta.
+Escopo: estudo pessoal de internals do Windows (DKOM, callbacks, minifilter, ETW-TI,
+object manager), publicado como material de laboratório e base para pesquisa
+defensiva - não é produto e não é para rodar em máquina de produção.
 
-Driver: testado no Windows 11 build 26300, que é o da VM. 26100/26200 usam os mesmos
-offsets; builds mais antigos são palpite por tabela e eu não testei. Só x64. HVCI/VBS
-não testei (provavelmente bloqueia), o mais longo que deixei com tudo ligado (unlink do
-módulo, `BlindOn`, `SelfProtect`) foram dois minutos sem bugcheck, o que também não é
-soak, então não conte com isso num soak test.
+| parte | testada em | o que foi medido |
+|---|---|---|
+| userland (`src/`) | Windows 10 Pro 19045 x64 | `rktest` dá `RESULT=1`: processo, serviço, diretório e registro ocultos, open negado, C2 filtrado, pid protegido não morre, AMSI hookado; `State=0` restaura tudo |
+| driver (`km/wincache_km.c`) | Windows 11 x64 build **26300** (26300.10251), VM, `testsigning` ligado, caminhos service e `wcboot` | as linhas do `docs/SCOREBOARD.md`; 26100/26200 usam os mesmos offsets (não rodados pelo autor), builds mais antigos são palpite pela tabela de offsets no código |
+
+Não verificado: HVCI/VBS (esperado bloquear), Windows 10 no kernel, soak (o mais longo
+com unlink + `BlindOn` + `SelfProtect` foram dois minutos sem bugcheck). Patch de
+kernel depende de versão e patch level; build diferente é alvo novo.
+
+Evidência: todas as linhas do scoreboard saíram das ferramentas do próprio repo
+(`kmprobe`, `devlist`, `t_drvobj`, `wcchan`) - evidência nível A, que compartilha
+suposições com o driver. [docs/VERIFICATION.md](docs/VERIFICATION.md) lista as mesmas
+alegações com a checagem independente (WinDbg, MemProcFS, Process Explorer, WPA, ...)
+e marca cada uma como ainda não executada.
 
 Só para VM de laboratório. Isso mexe em estrutura do kernel.

@@ -3,6 +3,16 @@
 Four user-mode probes that check the driver from the outside, the same way an
 ARK would.
 
+> **Evidence level.** Every row in this file comes from tools that live in this
+> repository (`kmprobe`, `devlist`, `t_drvobj`, `wcchan`), run inside the author's
+> VM. They call the same user-mode APIs an ARK or a forensic collector uses
+> (`CreateToolhelp32Snapshot`, `NtQuerySystemInformation`, `NtQueryDirectoryObject`,
+> `OpenProcess`, `RegOpenKeyEx`, `DeviceIoControl`), but they are still project code
+> and share its assumptions: the rows below are *reproducible claims with their
+> transcript*, not independent confirmation. `docs/VERIFICATION.md` lists the same
+> claims with the third-party check (WinDbg, MemProcFS, Process Explorer, WPA, ...)
+> to run against them, marked "not run" until someone records it.
+
 ## Probes
 
 | probe | what it asks |
@@ -66,7 +76,12 @@ Holes the scoreboard showed, and their status:
    `IoDeleteSymbolicLink`+`IoDeleteDevice` run from the worker on the 250 ms
    policy tick, so the switch is live in both directions with no reload.
    The IOCTL rows of the snapshot above (KM_STATUS / CID_*) were taken with
-   `DevOn=1` on purpose - that is the debug/scoreboard switch.
+   `DevOn=1` on purpose - that is the debug/scoreboard switch. Device access is
+   further restricted since: `IoCreateDeviceSecure` with the SDDL
+   `D:P(A;;GA;;;SY)(A;;GA;;;BA)` + `FILE_DEVICE_SECURE_OPEN`, all IOCTLs moved off
+   `FILE_ANY_ACCESS` to `FILE_WRITE_DATA` (codes `0x22A004..0x22A024`, `kmprobe`
+   updated) and a dispatcher check that only LocalSystem / Administrators pass -
+   see `docs/DEVICE_SECURITY.md` (compiled; VM rows pending).
 
    | `DevOn` | `\Device` | `\GLOBAL??` | `\\.\WincacheKm` | kmprobe |
    |---|---|---|---|---|

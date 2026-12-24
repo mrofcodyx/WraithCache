@@ -4,13 +4,11 @@ $src   = Join-Path $root "src"
 $build = Join-Path $root "build"
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 
-$msvc   = "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.52.37025"
-$sdkInc = "C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0"
-$sdkLib = "C:\Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0"
-$sdkBin = "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64"
-$env:PATH    = "$msvc\bin\Hostx64\x64;$sdkBin;$env:PATH"
-$env:INCLUDE = "$msvc\include;$sdkInc\ucrt;$sdkInc\um;$sdkInc\shared"
-$env:LIB     = "$msvc\lib\x64;$sdkLib\ucrt\x64;$sdkLib\um\x64"
+# MSVC + Windows SDK are located at run time (vswhere, env overrides). See scripts/vsenv.ps1
+. (Join-Path $root "scripts\vsenv.ps1")
+$e = Initialize-MsvcEnv
+Write-Host "[*] MSVC $($e.Msvc)"
+Write-Host "[*] SDK  $($e.SdkVersion) under $($e.Kits)"
 
 Push-Location $build
 try {
