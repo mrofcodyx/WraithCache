@@ -143,15 +143,20 @@ you care about.
 | driver (`km/wincache_km.c`) | Windows 11 x64 build **26300** (26300.10251), VM, `testsigning` on, service and `wcboot` paths | the rows in `docs/SCOREBOARD.md`; 26100/26200 use the same offsets (not run by the author), older builds are a guess from the offset table in the source |
 
 Not verified: HVCI/VBS (expected to block the driver write paths), Windows 10 for the
-kernel side, any soak (the longest run with unlink + `BlindOn` + `SelfProtect` was two
-minutes, no bugcheck). Kernel patches are version- and patch-level-dependent; a
-different build is a new target.
+kernel side. No soak: the longest clean run with unlink + `BlindOn` + `SelfProtect` was
+two minutes; in the 2026-12-24 independent round (State=1 hiding three dummies, local
+`kd -kl` attached) the guest bugchecked `0x109` CRITICAL_STRUCTURE_CORRUPTION about
+9.5 minutes in - arg3 pointed at the `_EPROCESS` of the hidden dummy (KPP vs local
+debugger attribution open, see `docs/RING0_VM_TEST.md`). Kernel patches are version-
+and patch-level-dependent; a different build is a new target.
 
-Evidence: every scoreboard row was produced by this repo's own tools (`kmprobe`,
-`devlist`, `t_drvobj`, `wcchan`). Those are project tools that share assumptions with
-the driver, so they are level-A evidence only; [docs/VERIFICATION.md](docs/VERIFICATION.md)
-lists the same claims with the independent check to run (WinDbg, MemProcFS, Process
-Explorer, WPA, ...) and marks each one as not yet run.
+Evidence: scoreboard rows are project tools (`kmprobe`, `devlist`, `t_drvobj`,
+`wcchan`) = level A. [docs/VERIFICATION.md](docs/VERIFICATION.md) lists the same
+claims against built-in OS tools (level B) and third-party ones (level C: Process
+Explorer, Sysmon, `kd`/WinDbg) and records the 2026-12-24 round: process/dir/registry
+hiding confirmed by `tasklist`, CIM, .NET, Process Explorer and `kd`; driver absent
+from `lm`; `BlindOn` silenced Sysmon Event ID 1; device auth confirmed (err 5 for a
+standard user). Still open: MemProcFS/Volatility, WinObj, WPA, Fibratus.
 
 The control-device hardening (`IoCreateDeviceSecure` + SDDL, `FILE_WRITE_DATA`
 IOCTLs, dispatcher gate) was re-run on the rebuilt driver on the same 26300.10251 VM

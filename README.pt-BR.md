@@ -127,14 +127,20 @@ defensiva - não é produto e não é para rodar em máquina de produção.
 | userland (`src/`) | Windows 10 Pro 19045 x64 | `rktest` dá `RESULT=1`: processo, serviço, diretório e registro ocultos, open negado, C2 filtrado, pid protegido não morre, AMSI hookado; `State=0` restaura tudo |
 | driver (`km/wincache_km.c`) | Windows 11 x64 build **26300** (26300.10251), VM, `testsigning` ligado, caminhos service e `wcboot` | as linhas do `docs/SCOREBOARD.md`; 26100/26200 usam os mesmos offsets (não rodados pelo autor), builds mais antigos são palpite pela tabela de offsets no código |
 
-Não verificado: HVCI/VBS (esperado bloquear), Windows 10 no kernel, soak (o mais longo
-com unlink + `BlindOn` + `SelfProtect` foram dois minutos sem bugcheck). Patch de
-kernel depende de versão e patch level; build diferente é alvo novo.
+Não verificado: HVCI/VBS (esperado bloquear), Windows 10 no kernel. Sem soak: a corrida
+limpa mais longa com unlink + `BlindOn` + `SelfProtect` foram dois minutos; na rodada
+independente de 2026-12-24 (`State=1` com três dummies escondidas e `kd -kl` local
+ligado) o guest deu bugcheck `0x109` CRITICAL_STRUCTURE_CORRUPTION com ~9,5 min - arg3
+apontou para o `_EPROCESS` da dummy escondida (atribuição KPP vs debugger local em
+aberto, ver `docs/RING0_VM_TEST.md`). Patch de kernel depende de versão e patch level;
+build diferente é alvo novo.
 
-Evidência: todas as linhas do scoreboard saíram das ferramentas do próprio repo
-(`kmprobe`, `devlist`, `t_drvobj`, `wcchan`) - evidência nível A, que compartilha
-suposições com o driver. [docs/VERIFICATION.md](docs/VERIFICATION.md) lista as mesmas
-alegações com a checagem independente (WinDbg, MemProcFS, Process Explorer, WPA, ...)
-e marca cada uma como ainda não executada.
+Evidência: as linhas do scoreboard saíram das ferramentas do próprio repo (`kmprobe`,
+`devlist`, `t_drvobj`, `wcchan`) = nível A. [docs/VERIFICATION.md](docs/VERIFICATION.md)
+lista as mesmas alegações contra ferramentas do SO (nível B) e de terceiros (nível C:
+Process Explorer, Sysmon, `kd`/WinDbg) e registra a rodada de 2026-12-24: processo/dir/
+registro ocultos confirmados por `tasklist`, CIM, .NET, Process Explorer e `kd`; driver
+ausente do `lm`; `BlindOn` calou o Sysmon Event ID 1; acesso ao device confirmado
+(err 5 para usuário padrão). Em aberto: MemProcFS/Volatility, WinObj, WPA, Fibratus.
 
 Só para VM de laboratório. Isso mexe em estrutura do kernel.

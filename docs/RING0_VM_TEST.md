@@ -859,3 +859,98 @@ Second pass on the same reload (State=1, `DevOn=1`, `ppltest.exe` = copy of
 Cleanup after the pass: `State=0` -> `sc stop wincache_km` (exit 0) -> `sc delete`
 (1060 on query), `fltmc filters` clean, `ppltest` gone, `wc_r2.cmd` deleted. Event log:
 no new `41`/`1001` after the 12:14:02 boot entry recorded before the run.
+
+## 2026-12-24 independent round (levels B/C)
+
+Same VM (26300.10251). Driver loaded via service path (`poc_setup.ps1` +
+`DseLoaderP.exe --svc wincache_km`), `State=1`, `DevOn=1`, three
+`wincache_dummy.exe` instances started and hidden (`KM_STATUS ... hidden=3`).
+Tools that are not part of this repo: PowerShell/.NET, `tasklist`, `fltmc`,
+`reg`, Sysinternals Process Explorer + `procexp64.exe`, WinDbg `kd.exe`
+10.0.26100.6584 (from the Windows Kits Debuggers, copied into the guest) and
+Sysmon (already installed, `SysmonDrv` at 385201).
+
+### B - built-in OS commands
+
+`wc_indep.ps1` run inside the guest, State=1 (hidden) vs State=0 (control):
+
+| check | State=1 | State=0 |
+|---|---|---|
+| `tasklist /fi "imagename eq wincache_dummy.exe"` | 0 hits | 3 hits |
+| `Get-CimInstance Win32_Process -Filter "Name LIKE 'wincache%'"` | 0 | 3 |
+| `[Diagnostics.Process]::GetProcesses()` filtered `wincache*` | 0 | 3 |
+| `Get-ChildItem HKLM:\SYSTEM\CurrentControlSet\Services` filtered `wincache*` | 0 (and the .NET enumeration throws `IOException: No more data available` mid-way - the Cm callback breaks the enumeration) | 1 |
+| `reg query ...\wincache_km\Parameters` | rc=1 (not found) | rc=0 |
+| `Test-Path C:\ProgramData\WinCache` | False | True |
+| `Get-ChildItem C:\ProgramData\WinCache` | path not found | OK |
+| `[IO.File]::ReadAllText('C:\ProgramData\WinCache\hidden.bin')` | file not found | OK |
+| `wmic` | not present on Win11 26300 (deprecated) | - |
+
+`fltmc filters` (both states) lists the minifilter:
+
+```
+wincache_km                             5       370080         0
+```
+
+and `fltmc instances` shows `wincache_km  370080  WRCK Instance` (5 instances).
+The minifilter is **not hidden** - independent detection vector, present at
+State=0 as well (it is registered at load).
+
+### C - Process Explorer (Sysinternals)
+
+Started in the console session via a scheduled task (`-accepteula`), window
+titled `Process Explorer - Sysinternals: www.sysinternals.com [UMBRALAB\lab]
+(Administrator)`. Status bar at State=1: `Processes: 150`; after `State=0`:
+`Processes: 153` (the three dummies appear). Screenshots in the session (not
+committed).
+
+### C - Sysmon (independent driver with its own notify callback)
+
+| step | Sysmon `Microsoft-Windows-Sysmon/Operational` Event ID 1 for `wincache_dummy` |
+|---|---|
+| `BlindOn=0`, start dummy | logged (`SYSMON_EVT1_HITS=2`) |
+| `BlindOn=1`, start dummy (`hidden=2`, `blind=1 bmask=0x0 berr=0`) | **no new event** (count stayed 2) |
+| `BlindOn=0`, start dummy | logged again (`SYSMON_EVT1_HITS=4` over a wider window; `blkP=1` after the block fired) |
+
+### C - WinDbg `kd` local kernel debugging
+
+`bcdedit /debug on` + reboot, then `kd.exe -kl -c ".reload; lm m wincache*;
+!process 0 0 wincache_dummy; !process 0 0; ...; q"` inside the guest
+(`kdexts.dll`/`exts.dll`/`kext.dll` copied from `Debuggers\x64\winxp` into
+`C:\UmbraLab\kd\winext`, symbols via `srv*C:\UmbraLab\kd\sym*https://msdl...`).
+
+- `lm m wincache*` -> empty (driver loaded and hiding, absent from
+  `PsLoadedModuleList`); `lm m wc*` -> only `wcifs`.
+- `!process 0 0 wincache_dummy` -> no match.
+- `!process 0 0` printed 90 processes in ~7.5 minutes (local kd is slow per
+  process) with no `wincache_dummy` row, then the guest bugchecked.
+
+**Bugcheck at 09:45:52 (uptime 10:33, ~9.5 min after `State=1`):**
+
+```
+Bugcheck 00000109 CRITICAL_STRUCTURE_CORRUPTION
+arg1 a3a01759`17d4b807  arg2 b3b723df`6a588cd0  arg3 ffffc484`fb018080  arg4 0x1a
+```
+
+`dt nt!_EPROCESS ffffc484`fb018080` in `C:\Windows\MEMORY.DMP`:
+`UniqueProcessId 0x1a74 (6772)`, `Image: wincache_dummy.exe`,
+`ActiveProcessLinks [ 0xfffff802`a4706a30 - 0xffffc484`ff8f1258 ]`.
+The flagged object is the hidden dummy's process object. Attribution is open:
+PatchGuard (KPP checks process-list integrity - the DKOM unlink) or the local
+kd session; `kb` had only the `nt!KeBugCheckEx` frame. The earlier logs
+(`docs/SCOREBOARD.md`, this file) show this workload was only run for 2
+minutes; this is the first long run and it ended here.
+
+Postmortem in the same dump (`kd -z C:\Windows\MEMORY.DMP`):
+
+- `!process 0 0 wincache_dummy` -> no match (DKOM-unlinked object is not in
+  `PsActiveProcessHead`, though the object exists at the address above)
+- `lm m wincache*` -> empty (driver not in `PsLoadedModuleList` at crash time)
+
+Not run in this round: MemProcFS/Volatility (only the crash dump is available,
+no live acquisition from VirtualBox), WinObj, Process Hacker, Process Monitor,
+WPA/ETW, Fibratus (installed at `C:\Program Files\Fibratus\Bin`).
+
+Cleanup: `bcdedit /debug off`, `sc delete wincache_km`, scheduled task removed,
+test scripts (`wc_*.cmd/.ps1`) deleted; `C:\UmbraLab\kd` + Sysinternals
+binaries left in the guest for the next round.
